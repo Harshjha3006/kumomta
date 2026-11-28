@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 // The HTTP listener separately applies its configured request-body byte limit.
-const MAX_BATCH_REQUESTS: usize = 100;
+const MAX_BATCH_REQUESTS: usize = 500;
 const MAX_BATCH_RECIPIENTS: usize = 10_000;
 
 /// Each request has the same schema as POST /api/inject/v1.
@@ -228,14 +228,16 @@ mod tests {
             StatusCode::BAD_REQUEST
         );
         assert_eq!(
-            validate_counts(MAX_BATCH_REQUESTS + 1, 1).unwrap_err().code,
+            validate_counts(501, 1).unwrap_err().code,
             StatusCode::PAYLOAD_TOO_LARGE
         );
         assert_eq!(
-            validate_counts(1, MAX_BATCH_RECIPIENTS + 1).unwrap_err().code,
+            validate_counts(1, MAX_BATCH_RECIPIENTS + 1)
+                .unwrap_err()
+                .code,
             StatusCode::PAYLOAD_TOO_LARGE
         );
-        validate_counts(MAX_BATCH_REQUESTS, MAX_BATCH_RECIPIENTS).unwrap();
+        validate_counts(500, MAX_BATCH_RECIPIENTS).unwrap();
     }
 
     #[test]

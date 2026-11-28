@@ -139,7 +139,7 @@ Check each entry's `fail_count` and `failed_recipients` even if its
 `status` is 200. If an entry returns HTTP 503, later entries are marked
 as not attempted.
 
-The endpoint accepts up to 100 injection requests and 10,000 recipients per
+The endpoint accepts up to 500 injection requests and 10,000 recipients per
 batch, subject to the HTTP listener's configured body-size limit. Requests
 are processed sequentially using the existing injection handler, including
 recipient throttling. A lost HTTP response gives no guarantee about which
