@@ -35,6 +35,10 @@ request is then internally constrained by the
 
 It applies across all HTTP listeners that have been defined.
 
+Individual entries submitted by `POST /api/inject/batch/v1` also consume slots.
+The per-batch parallelism is configured separately with
+[`kumo.set_httpinject_batch_concurrency`](set_httpinject_batch_concurrency.md).
+
 This limit covers only requests arriving over HTTP;
 [kumo.api.inject.inject_v1](../kumo.api.inject/inject_v1.md) calls into the
 same injection logic directly from Lua and is not constrained by it.
