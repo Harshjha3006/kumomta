@@ -3,17 +3,27 @@
 use super::inject_v1::{inject_v1, InjectV1Request};
 use axum::extract::{Json, State};
 use axum_client_ip::ClientIp;
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use kumo_api_types::InjectV1Response;
 use kumo_server_common::authn_authz::AuthInfo;
 use kumo_server_common::http_server::{AppError, AppState};
 use reqwest::StatusCode;
 use rfc5321::parser::EnvelopeAddress;
 use serde::{Deserialize, Serialize};
+use std::future::Future;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use utoipa::ToSchema;
 
 // The HTTP listener separately applies its configured request-body byte limit.
 const MAX_BATCH_REQUESTS: usize = 500;
 const MAX_BATCH_RECIPIENTS: usize = 10_000;
+static BATCH_CONCURRENCY: AtomicUsize = AtomicUsize::new(10);
+
+pub fn set_httpinject_batch_concurrency(concurrency: usize) -> anyhow::Result<()> {
+    anyhow::ensure!(concurrency >= 1, "batch concurrency must be at least 1");
+    BATCH_CONCURRENCY.store(concurrency, Ordering::SeqCst);
+    Ok(())
+}
 
 /// Each request has the same schema as POST /api/inject/v1.
 #[derive(Deserialize, ToSchema)]
@@ -93,8 +103,9 @@ fn validate_addresses(batch: &InjectBatchV1Request) -> Result<(), AppError> {
 /// The entire batch is rejected if any sender or recipient address is
 /// invalid. After address validation, the operation is non-atomic. An outer
 /// 200 response can contain individual failures, reported in input order.
-/// When Kumo rejects an entry with
-/// HTTP 503, all remaining entries are explicitly marked as not attempted.
+/// When an entry returns HTTP 503, no further entries are submitted.
+/// Already submitted entries finish, and unsubmitted entries are explicitly
+/// marked as not attempted.
 /// Retry only failed entries/recipients; avoid replaying successful ones.
 /// A transport failure with no response is ambiguous.
 /// In deferred_generation mode, success_count=0 retains its existing meaning:
@@ -103,6 +114,8 @@ fn validate_addresses(batch: &InjectBatchV1Request) -> Result<(), AppError> {
 /// Each entry is processed through the existing HTTP injection handler, which
 /// retains its activity checks, recipient throttling, concurrency controls,
 /// queuing and response behavior.
+/// Up to 10 entries are processed concurrently by default; configure this with
+/// `kumo.set_httpinject_batch_concurrency(N)`. Set N to 1 for serial processing.
 #[utoipa::path(
     post,
     tag = "inject",
@@ -132,19 +145,49 @@ pub async fn inject_batch_v1(
     validate_counts(batch.requests.len(), recipient_count)?;
     validate_addresses(&batch)?;
 
-    // Intentionally sequential to avoid multiplying concurrency/memory usage
-    // beyond the controls of the existing single-request injection endpoint.
-    let request_count = batch.requests.len();
-    let mut results = Vec::with_capacity(request_count);
-    for (index, request) in batch.requests.into_iter().enumerate() {
-        match inject_v1(
+    let concurrency = BATCH_CONCURRENCY.load(Ordering::SeqCst);
+    let results = process_batch(batch.requests, concurrency, |request| {
+        inject_v1(
             auth.clone(),
             ClientIp(peer_address),
             State(app_state.clone()),
             Json(request),
         )
-        .await
-        {
+    })
+    .await;
+
+    Ok(Json(InjectBatchV1Response { results }))
+}
+
+async fn process_batch<T, F, Fut>(
+    requests: Vec<T>,
+    concurrency: usize,
+    mut inject: F,
+) -> Vec<InjectBatchV1EntryResult>
+where
+    F: FnMut(T) -> Fut,
+    Fut: Future<Output = Result<Json<InjectV1Response>, AppError>>,
+{
+    let mut results = Vec::with_capacity(requests.len());
+    let mut requests = requests.into_iter().enumerate();
+    let mut in_flight = FuturesUnordered::new();
+    let mut overloaded = false;
+
+    loop {
+        if !overloaded {
+            while in_flight.len() < concurrency {
+                let Some((index, request)) = requests.next() else {
+                    break;
+                };
+                let future = inject(request);
+                in_flight.push(async move { (index, future.await) });
+            }
+        }
+
+        let Some((index, result)) = in_flight.next().await else {
+            break;
+        };
+        match result {
             Ok(Json(response)) => results.push(InjectBatchV1EntryResult {
                 index,
                 status: StatusCode::OK.as_u16(),
@@ -152,43 +195,173 @@ pub async fn inject_batch_v1(
                 error: None,
             }),
             Err(err) => {
-                let overloaded = err.code == StatusCode::SERVICE_UNAVAILABLE;
+                overloaded |= err.code == StatusCode::SERVICE_UNAVAILABLE;
                 results.push(InjectBatchV1EntryResult {
                     index,
                     status: err.code.as_u16(),
                     response: None,
                     error: Some(format!("{:#}", err.err)),
                 });
-
-                // Avoid repeatedly submitting work after the underlying
-                // handler has rejected admission (shutdown, disk/memory
-                // pressure, or injection concurrency saturation).
-                // Explicitly report every unattempted entry so the caller
-                // can retry those positions without replaying successes.
-                if overloaded {
-                    for skipped_index in (index + 1)..request_count {
-                        results.push(InjectBatchV1EntryResult {
-                            index: skipped_index,
-                            status: StatusCode::SERVICE_UNAVAILABLE.as_u16(),
-                            response: None,
-                            error: Some(
-                                "not attempted: previous entry returned HTTP 503".to_string(),
-                            ),
-                        });
-                    }
-                    break;
-                }
             }
         }
     }
 
-    Ok(Json(InjectBatchV1Response { results }))
+    results.extend(requests.map(|(index, _)| InjectBatchV1EntryResult {
+        index,
+        status: StatusCode::SERVICE_UNAVAILABLE.as_u16(),
+        response: None,
+        error: Some("not attempted: previous entry returned HTTP 503".to_string()),
+    }));
+    results.sort_unstable_by_key(|entry| entry.index);
+    results
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::sync::{Arc, Mutex};
+    use tokio::sync::oneshot;
+
+    fn success(index: usize) -> Result<Json<InjectV1Response>, AppError> {
+        Ok(Json(InjectV1Response {
+            success_count: index,
+            fail_count: 0,
+            failed_recipients: vec![],
+            errors: vec![],
+        }))
+    }
+
+    #[tokio::test]
+    async fn bounds_concurrency_and_preserves_result_order() {
+        for concurrency in [1, 2, 10] {
+            let started = Arc::new(Mutex::new(Vec::new()));
+            let completed = Arc::new(Mutex::new(Vec::new()));
+            let (mut senders, mut receivers): (Vec<_>, Vec<_>) = (0..4)
+                .map(|_| {
+                    let (sender, receiver) = oneshot::channel::<()>();
+                    (Some(sender), Some(receiver))
+                })
+                .unzip();
+            let mut batch = Box::pin(process_batch((0..4).collect(), concurrency, |index| {
+                let receiver = receivers[index].take().unwrap();
+                let started = started.clone();
+                let completed = completed.clone();
+                async move {
+                    started.lock().unwrap().push(index);
+                    receiver.await.unwrap();
+                    completed.lock().unwrap().push(index);
+                    success(index)
+                }
+            }));
+
+            assert!(futures_util::poll!(batch.as_mut()).is_pending());
+            assert_eq!(started.lock().unwrap().len(), concurrency.min(4));
+
+            let completion_order = match concurrency {
+                1 => [0, 1, 2, 3],
+                2 => [1, 2, 3, 0],
+                _ => [3, 2, 1, 0],
+            };
+            for index in &completion_order[..3] {
+                senders[*index].take().unwrap().send(()).unwrap();
+                assert!(futures_util::poll!(batch.as_mut()).is_pending());
+                let in_flight = started.lock().unwrap().len() - completed.lock().unwrap().len();
+                assert_eq!(
+                    in_flight,
+                    concurrency.min(4 - completed.lock().unwrap().len())
+                );
+            }
+            senders[completion_order[3]]
+                .take()
+                .unwrap()
+                .send(())
+                .unwrap();
+
+            let results = batch.await;
+            assert_eq!(*completed.lock().unwrap(), completion_order);
+            assert_eq!(results.len(), 4);
+            for (index, entry) in results.iter().enumerate() {
+                assert_eq!(entry.index, index);
+                assert_eq!(entry.status, StatusCode::OK.as_u16());
+                assert_eq!(entry.response.as_ref().unwrap().success_count, index);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn stops_after_overload_and_finishes_submitted_entries() {
+        let started = Arc::new(Mutex::new(Vec::new()));
+        let (sender, receiver) = oneshot::channel::<()>();
+        let mut receiver = Some(receiver);
+        let mut batch = Box::pin(process_batch(vec![0, 1, 2, 3], 2, |index| {
+            let started = started.clone();
+            let receiver = if index == 0 { receiver.take() } else { None };
+            async move {
+                started.lock().unwrap().push(index);
+                if let Some(receiver) = receiver {
+                    receiver.await.unwrap();
+                }
+                if index == 1 {
+                    Err(AppError::new(StatusCode::SERVICE_UNAVAILABLE, "overloaded"))
+                } else {
+                    success(index)
+                }
+            }
+        }));
+
+        assert!(futures_util::poll!(batch.as_mut()).is_pending());
+        assert_eq!(*started.lock().unwrap(), vec![0, 1]);
+        sender.send(()).unwrap();
+        let results = batch.await;
+
+        assert_eq!(*started.lock().unwrap(), vec![0, 1]);
+        assert_eq!(results.len(), 4);
+        assert_eq!(results[0].status, StatusCode::OK.as_u16());
+        assert!(results[0].response.is_some());
+        assert_eq!(results[1].error.as_deref(), Some("overloaded"));
+        for (index, entry) in results.iter().enumerate().skip(1) {
+            assert_eq!(entry.index, index);
+            assert_eq!(entry.status, StatusCode::SERVICE_UNAVAILABLE.as_u16());
+            assert!(entry.response.is_none());
+        }
+        for entry in &results[2..] {
+            assert_eq!(
+                entry.error.as_deref(),
+                Some("not attempted: previous entry returned HTTP 503")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn continues_after_non_overload_errors() {
+        let results = process_batch(vec![0, 1, 2], 2, |index| async move {
+            if index == 0 {
+                Err(AppError::new(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "bad template",
+                ))
+            } else {
+                success(index)
+            }
+        })
+        .await;
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[0].status, StatusCode::UNPROCESSABLE_ENTITY.as_u16());
+        assert_eq!(results[0].error.as_deref(), Some("bad template"));
+        for entry in &results[1..] {
+            assert_eq!(entry.status, StatusCode::OK.as_u16());
+            assert!(entry.response.is_some());
+        }
+    }
+
+    #[test]
+    fn rejects_zero_concurrency() {
+        assert_eq!(
+            set_httpinject_batch_concurrency(0).unwrap_err().to_string(),
+            "batch concurrency must be at least 1"
+        );
+    }
 
     #[test]
     fn accepts_independent_requests() {

@@ -4345,6 +4345,7 @@ dependencies = [
  "duration-serde",
  "flate2",
  "flume",
+ "futures-util",
  "gcd",
  "gethostname 1.1.0",
  "humansize",

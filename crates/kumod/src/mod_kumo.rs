@@ -103,6 +103,14 @@ pub fn register(lua: &Lua) -> anyhow::Result<()> {
     )?;
 
     kumo_mod.set(
+        "set_httpinject_batch_concurrency",
+        lua.create_function(move |_, concurrency: usize| {
+            crate::http_server::inject_batch_v1::set_httpinject_batch_concurrency(concurrency)
+                .map_err(any_err)
+        })?,
+    )?;
+
+    kumo_mod.set(
         "set_smtpsrv_threads",
         lua.create_function(move |_, limit: usize| {
             crate::smtp_server::set_smtpsrv_threads(limit);

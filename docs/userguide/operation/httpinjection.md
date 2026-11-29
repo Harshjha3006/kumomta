@@ -136,11 +136,16 @@ entry includes its original `index`, `status`, and either the original
 atomic**: successful injections are not rolled back when
 an entry fails.
 Check each entry's `fail_count` and `failed_recipients` even if its
-`status` is 200. If an entry returns HTTP 503, later entries are marked
-as not attempted.
+`status` is 200. If an entry returns HTTP 503, no new entries are submitted.
+Already submitted entries finish; unsubmitted entries are marked as not attempted.
 
 The endpoint accepts up to 500 injection requests and 10,000 recipients per
 batch, subject to the HTTP listener's configured body-size limit. Requests
-are processed sequentially using the existing injection handler, including
-recipient throttling. A lost HTTP response gives no guarantee about which
+are processed with up to 10 entries concurrently per batch using the existing
+injection handler, including recipient throttling and the global injection
+concurrency limit. Configure the per-batch concurrency with
+[`kumo.set_httpinject_batch_concurrency`](../../reference/kumo/set_httpinject_batch_concurrency.md);
+set it to 1 for serial processing. Results remain in input order, but message
+processing and queueing may occur out of order.
+A lost HTTP response gives no guarantee about which
 injections were accepted; avoid blindly replaying the whole batch.
