@@ -43,6 +43,12 @@
    [rocks_spool_write_queue_depth](../reference/metrics/kumod/rocks_spool_write_queue_depth.md)
    are available.
 
+ * DKIM body and header hashing now uses OpenSSL's hardware-accelerated
+   SHA-256/SHA-1 digest implementation (already linked for RSA signing)
+   and stack-buffered relaxed body canonicalization, significantly reducing
+   DKIM signing CPU overhead—especially on ARM64 where the pure-Rust `sha2`
+   crate previously fell back to software SHA-256.
+
 ## Fixes
 
  * The community shaping rules for Gmail were attached to a `gmail` provider
