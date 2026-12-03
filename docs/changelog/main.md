@@ -49,6 +49,11 @@
    DKIM signing CPU overhead—especially on ARM64 where the pure-Rust `sha2`
    crate previously fell back to software SHA-256.
 
+ * Improved `MimePart::new_text` / `new_html` performance in `mailparsing` by
+   replacing the byte-by-byte quoted-printable encoder with a single-pass
+   SWAR-accelerated encoder that tracks modification, ASCII status, and base64
+   size thresholds in one pass without redundant UTF-8 re-validation.
+
 ## Fixes
 
  * The community shaping rules for Gmail were attached to a `gmail` provider
