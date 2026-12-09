@@ -51,3 +51,96 @@ Any system that can use an HTTP API to pass JSON should work as an injection
 system if you follow the JSON payload formatting rules posted
 [here](../..//reference/http/kumod/api_inject_v1_post.md)
 
+## Compressed requests
+
+The HTTP listener accepts request bodies compressed with gzip, deflate (zlib),
+or Zstandard ({{since('dev', inline=True)}}). Compress the JSON payload and set
+`Content-Encoding` to `gzip`, `deflate`, or `zstd`, respectively, while keeping
+`Content-Type: application/json`. Zstandard bodies must not depend on an external
+compression dictionary.
+For example, to submit an existing `payload.json` using Zstandard:
+
+```console
+$ zstd -1 -c payload.json | curl --fail-with-body \
+  'https://mta.example.com:8005/api/inject/v1' \
+  -H 'Content-Type: application/json' \
+  -H 'Content-Encoding: zstd' \
+  --data-binary @-
+```
+
+Use the authentication required by your listener configuration. Uncompressed
+requests remain supported. Request decompression is shared by the HTTP listeners
+used by KumoMTA, TSA, and the proxy.
+
+The listener's
+[`request_body_limit`](../../reference/kumo/start_http_listener/request_body_limit.md)
+applies to the **decompressed JSON body**, not its compressed size on the wire.
+The default is 2 MiB; requests exceeding the limit receive `413 Payload Too Large`.
+This limit does not bound all decoder memory (such as the Zstandard frame's
+window) or decompression CPU usage. Decoding also occurs before the injection
+concurrency limit is acquired, so size listener admission controls and client
+concurrency accordingly.
+
+## Compressed responses
+
+Response compression is negotiated independently from request compression.
+Send `Accept-Encoding: zstd` to allow Zstandard responses
+({{since('dev', inline=True)}}), or advertise gzip and deflate according to your
+client's capabilities. Eligible responses are compressed using a supported
+encoding and returned with the corresponding `Content-Encoding` header. Your
+client must decode that encoding before processing the response.
+
+A compressed request does not imply a compressed response. Clients that do not
+advertise Zstandard, or explicitly set `zstd;q=0`, will not receive Zstandard
+responses. Small responses, including some injection results, may remain
+uncompressed even when compression is advertised. See the
+[HTTP listener](../../reference/kumo/start_http_listener/index.md) documentation
+for details shared by all HTTP endpoints.
+
+## Injecting Independent Messages in a Batch
+
+Use `POST /api/inject/batch/v1` when you have several independently rendered
+messages, each with its own sender, content, and recipients. It accepts an
+ordered array of normal `/api/inject/v1` request bodies:
+
+```json
+{
+  "requests": [
+    {
+      "envelope_sender": "sender@example.com",
+      "content": "Subject: First\n\nFirst body",
+      "template_dialect": "Static",
+      "recipients": [{"email": "one@example.com"}]
+    },
+    {
+      "envelope_sender": "sender@example.com",
+      "content": "Subject: Second\n\nSecond body",
+      "template_dialect": "Static",
+      "recipients": [{"email": "two@example.com"}]
+    }
+  ]
+}
+```
+
+Each batch entry also accepts the `template_dialect` and `substitutions`
+fields supported by `/api/inject/v1`; the examples above use `Static` for
+already-rendered content.
+
+The entire batch is rejected with HTTP 422 if any sender or recipient
+address is malformed, before any entry is processed. Template rendering and
+queueing can still fail after this check.
+
+A successful batch envelope returns HTTP 200 with a `results` array. Each
+entry includes its original `index`, `status`, and either the original
+`InjectV1Response` in `response` or an `error`. The batch is **not
+atomic**: successful injections are not rolled back when
+an entry fails.
+Check each entry's `fail_count` and `failed_recipients` even if its
+`status` is 200. If an entry returns HTTP 503, later entries are marked
+as not attempted.
+
+The endpoint accepts up to 500 injection requests and 10,000 recipients per
+batch, subject to the HTTP listener's configured body-size limit. Requests
+are processed sequentially using the existing injection handler, including
+recipient throttling. A lost HTTP response gives no guarantee about which
+injections were accepted; avoid blindly replaying the whole batch.
