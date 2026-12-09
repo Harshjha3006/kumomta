@@ -73,20 +73,18 @@
 
 ## Other Changes and Enhancements
 
-<<<<<<< HEAD
  * [kumo.make_egress_pool](../reference/kumo/make_egress_pool/index.md) accepts
    a new
    [selection_strategy](../reference/kumo/make_egress_pool/selection_strategy.md)
    parameter. Setting it to `StickyWeightedRoundRobin` records the source
    chosen for a message's first attempt and reuses that source for later
    attempts, as long as the source remains part of the pool. #670
-=======
+
  * [HTTP listeners](../reference/kumo/start_http_listener/index.md) now support
    Zstandard request decompression via `Content-Encoding: zstd` and negotiated
    response compression via `Accept-Encoding: zstd`. This applies to KumoMTA,
    TSA, and proxy HTTP listeners. Existing gzip, deflate, and uncompressed
    clients remain supported; request body limits still apply after decompression.
->>>>>>> 7068d256 (http: negotiate zstd response compression)
 
  * Implicit TLS (SMTPS) is now supported on both the inbound and outbound SMTP
    paths.
