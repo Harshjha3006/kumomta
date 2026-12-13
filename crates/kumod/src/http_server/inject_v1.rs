@@ -145,7 +145,7 @@ impl Default for HttpTraceHeaders {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug, ToSchema)]
+#[derive(Clone, Serialize, Deserialize, Debug, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FromHeader {
     /// The email address of the sender
@@ -157,7 +157,7 @@ pub struct FromHeader {
     pub name: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, Debug, ToSchema)]
+#[derive(Clone, Serialize, Deserialize, Debug, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Recipient {
     /// The email address of the recipient
@@ -200,7 +200,7 @@ pub struct Recipient {
     pub metadata: HashMap<String, Value>,
 }
 
-#[derive(Serialize, Deserialize, Debug, ToSchema)]
+#[derive(Clone, Serialize, Deserialize, Debug, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InjectV1Request {
     /// Specify the envelope sender that will be sent in the
@@ -444,7 +444,7 @@ impl From<TemplateDialectWithSchema> for TemplateDialect {
 /// The message content.
 /// Can either be a fully formed MIME message, or a json
 /// object describing the MIME structure that should be created.
-#[derive(Serialize, Deserialize, Debug, ToSchema)]
+#[derive(Clone, Serialize, Deserialize, Debug, ToSchema)]
 #[serde(deny_unknown_fields)]
 #[serde(untagged)]
 pub enum Content {
@@ -495,7 +495,7 @@ pub enum Content {
     },
 }
 
-#[derive(Serialize, Deserialize, Debug, ToSchema)]
+#[derive(Clone, Serialize, Deserialize, Debug, ToSchema)]
 #[serde(deny_unknown_fields)]
 #[schema(examples(
     json!({
@@ -614,35 +614,42 @@ struct Compiled<'a> {
     headers: Vec<CompiledHeader>,
 }
 
+fn recipient_context(
+    recip: &Recipient,
+    global_subst: &HashMap<String, Value>,
+) -> anyhow::Result<(Value, Address)> {
+    let mut subst = serde_json::Map::new();
+    for (k, v) in global_subst {
+        subst.insert(k.clone(), v.clone());
+    }
+    subst.insert("email".to_string(), recip.email.to_string().into());
+    if let Some(name) = &recip.name {
+        subst.insert("name".to_string(), name.to_string().into());
+    }
+
+    let to_mailbox = Address::Mailbox(Mailbox {
+        name: recip.name.clone(),
+        address: AddrSpec::parse(&recip.email)?,
+    });
+    subst.insert(
+        "to_header".to_string(),
+        to_mailbox.encode_value().to_string().into(),
+    );
+
+    for (k, v) in &recip.substitutions {
+        subst.insert(k.clone(), v.clone());
+    }
+
+    Ok((serde_json::Value::Object(subst), to_mailbox))
+}
+
 impl<'a> Compiled<'a> {
     pub fn expand_for_recip(
         &self,
         recip: &Recipient,
         global_subst: &HashMap<String, Value>,
     ) -> anyhow::Result<String> {
-        let mut subst = serde_json::Map::new();
-        for (k, v) in global_subst {
-            subst.insert(k.clone(), v.clone());
-        }
-        subst.insert("email".to_string(), recip.email.to_string().into());
-        if let Some(name) = &recip.name {
-            subst.insert("name".to_string(), name.to_string().into());
-        }
-
-        let to_mailbox = Address::Mailbox(Mailbox {
-            name: recip.name.clone(),
-            address: AddrSpec::parse(&recip.email)?,
-        });
-        subst.insert(
-            "to_header".to_string(),
-            to_mailbox.encode_value().to_string().into(),
-        );
-
-        for (k, v) in &recip.substitutions {
-            subst.insert(k.clone(), v.clone());
-        }
-
-        let subst = serde_json::Value::Object(subst);
+        let (subst, to_mailbox) = recipient_context(recip, global_subst)?;
         let prepared = self.engine.prepare_context(&subst)?;
 
         match &self.body {
@@ -1588,6 +1595,9 @@ impl QueueDispatcher for HttpInjectionGeneratorDispatcher {
         Ok(())
     }
 }
+
+#[cfg(feature = "bench-support")]
+pub mod bench;
 
 #[cfg(test)]
 mod test {

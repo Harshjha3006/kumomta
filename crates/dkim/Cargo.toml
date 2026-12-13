@@ -10,6 +10,9 @@ keywords = ["email", "dkim", "authentification"]
 readme = "README.md"
 license = "MIT"
 
+[features]
+bench-support = []
+
 [dependencies]
 bstr.workspace = true
 chrono = { workspace = true, default-features = false, features = ["clock", "std"] }
