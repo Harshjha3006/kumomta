@@ -14,6 +14,8 @@ use openssl::rsa::{Padding, Rsa};
 use std::collections::BTreeMap;
 
 pub mod arc;
+#[cfg(feature = "bench-support")]
+pub mod bench;
 pub mod canonicalization;
 mod errors;
 mod hash;

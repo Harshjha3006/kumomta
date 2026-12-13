@@ -3,6 +3,9 @@ name = "kumod"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+bench-support = ["dep:kumo-dkim", "kumo-dkim/bench-support"]
+
 [dependencies]
 anyhow = {workspace=true}
 arc-swap = {workspace=true}
@@ -35,6 +38,7 @@ kumo-address = {path="../kumo-address"}
 kumo-api-types = {path="../kumo-api-types"}
 kumo-chrono-helper = {path="../kumo-chrono-helper"}
 kumo-dmarc = {path="../kumo-dmarc"}
+kumo-dkim = {path="../dkim", optional=true}
 kumo-jsonl = {path="../kumo-jsonl"}
 kumo-log-types = {path="../kumo-log-types"}
 kumo-counter-series = {path="../kumo-counter-series"}
@@ -89,8 +93,18 @@ zstd = {workspace=true}
 caps = {workspace=true}
 
 [dev-dependencies]
+criterion = {workspace=true}
 k9 = {workspace=true}
 tempfile = {workspace=true}
+
+[[bench]]
+name = "injection"
+harness = false
+required-features = ["bench-support"]
+
+[[example]]
+name = "injection_bench"
+required-features = ["bench-support"]
 
 [lints]
 workspace = true

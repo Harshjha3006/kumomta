@@ -40,7 +40,7 @@ impl LimitHasher {
         self.hasher.finalize()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "bench-support"))]
     pub fn finalize_bytes(self) -> Vec<u8> {
         self.hasher.finalize_bytes()
     }
@@ -49,7 +49,7 @@ impl LimitHasher {
 pub(crate) enum HashImpl {
     Sha1(Sha1),
     Sha256(Sha256),
-    #[cfg(test)]
+    #[cfg(any(test, feature = "bench-support"))]
     Copy(Vec<u8>),
 }
 
@@ -61,7 +61,7 @@ impl HashImpl {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "bench-support"))]
     pub fn copy_data() -> Self {
         Self::Copy(vec![])
     }
@@ -70,7 +70,7 @@ impl HashImpl {
         match self {
             Self::Sha1(hasher) => hasher.update(bytes),
             Self::Sha256(hasher) => hasher.update(bytes),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "bench-support"))]
             Self::Copy(data) => data.extend_from_slice(bytes),
         }
     }
@@ -79,7 +79,7 @@ impl HashImpl {
         match self {
             Self::Sha1(hasher) => BASE64.encode(&hasher.finalize()),
             Self::Sha256(hasher) => BASE64.encode(&hasher.finalize()),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "bench-support"))]
             Self::Copy(data) => String::from_utf8_lossy(&data).into(),
         }
     }
@@ -88,7 +88,7 @@ impl HashImpl {
         match self {
             Self::Sha1(hasher) => hasher.finalize().to_vec(),
             Self::Sha256(hasher) => hasher.finalize().to_vec(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "bench-support"))]
             Self::Copy(data) => data,
         }
     }
