@@ -1,0 +1,71 @@
+# Dockerfile for building KumoMTA RPM on Rocky Linux 9 (aarch64)
+# Build with --platform linux/arm64.
+FROM rockylinux:9 AS builder
+
+RUN dnf install -y \
+    gcc \
+    gcc-c++ \
+    make \
+    cmake \
+    git \
+    openssl-devel \
+    sqlite-devel \
+    rpm-build \
+    clang-devel \
+    perl \
+    && dnf clean all
+
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+ENV PATH="/root/.cargo/bin:${PATH}"
+
+WORKDIR /build
+COPY rust-toolchain.toml .
+RUN rustup toolchain install --profile minimal --no-self-update
+
+COPY . .
+
+ENV CARGO_BUILD_JOBS=2
+ENV CARGO_NET_GIT_FETCH_WITH_CLI=true
+ENV CXXFLAGS_aarch64_unknown_linux_gnu="-march=armv8-a+crc+crypto"
+ARG KUMO_PROFILING=no
+RUN if [ "$KUMO_PROFILING" = yes ]; then \
+        mv .rpm-build-git .git && \
+        CARGO_PROFILE_RELEASE_DEBUG=2 CARGO_PROFILE_RELEASE_STRIP=none \
+            make build BUILD_OPTS='--release --locked'; \
+    else \
+        cargo build --release \
+            -p kumod \
+            -p tsa-daemon \
+            -p kcli \
+            -p validate-shaping \
+            -p proxy-server \
+            -p tailer \
+            -p traffic-gen \
+            -p toml2jsonc \
+            -p tls-probe; \
+    fi
+
+RUN if [ "$KUMO_PROFILING" = yes ]; then \
+        REF_TYPE=tag KEEP_DEBUG=yes ./assets/build-rpm.sh; \
+    else \
+        chmod +x ./assets/build-rpm-docker.sh && ./assets/build-rpm-docker.sh; \
+    fi
+
+RUN mkdir -p /output && \
+    find /root/rpmbuild/RPMS/ -name "*.rpm" -exec cp {} /output/ \;
+
+RUN if [ "$KUMO_PROFILING" = yes ]; then \
+        set -eo pipefail; \
+        dnf install -y binutils cpio; \
+        mkdir /tmp/rpm-symbol-check; \
+        cd /tmp/rpm-symbol-check; \
+        rpm2cpio /output/kumomta-*.rpm | cpio -id ./opt/kumomta/sbin/kumod; \
+        readelf -SW ./opt/kumomta/sbin/kumod > sections.txt; \
+        grep -F ' .symtab ' sections.txt; \
+        grep -F ' .debug_info ' sections.txt; \
+        readelf -n ./opt/kumomta/sbin/kumod | grep 'Build ID'; \
+        rm ./opt/kumomta/sbin/kumod sections.txt; \
+    fi
+
+FROM scratch AS export
+COPY --from=builder /output/ /
