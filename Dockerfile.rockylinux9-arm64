@@ -26,7 +26,7 @@ COPY . .
 
 ENV CARGO_BUILD_JOBS=2
 ENV CARGO_NET_GIT_FETCH_WITH_CLI=true
-ENV CXXFLAGS_aarch64_unknown_linux_gnu="-march=armv8-a+crc+crypto"
+ENV CXXFLAGS_aarch64_unknown_linux_gnu="-march=armv8-a+crc+crypto -DROCKSDB_AUXV_GETAUXVAL_PRESENT"
 ARG KUMO_PROFILING=no
 RUN if [ "$KUMO_PROFILING" = yes ]; then \
         mv .rpm-build-git .git && \
